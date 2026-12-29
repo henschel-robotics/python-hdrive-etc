@@ -12,6 +12,7 @@ Basic usage (standalone — one motor)::
 
     with HDriveETC(adapter=r"\\Device\\NPF_{...}") as motor:
         motor.set_mode(Mode.TORQUE)
+        motor.enable()
         motor.set_torque(200)
         time.sleep(2)
         motor.stop()
@@ -47,7 +48,7 @@ from .exceptions import (
     ConfigurationError,
 )
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 __all__ = [
     "CIA402_CW_ENABLE_OPERATION",
     "CIA402_CW_FAULT_RESET",

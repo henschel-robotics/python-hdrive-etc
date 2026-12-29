@@ -110,13 +110,13 @@ The HDrive17-ETC is an EtherCAT stepper motor controller implementing the CiA 40
 - **Type**: INT32
 - **Access**: Read Only
 - **Description**: Velocity demand value
-- **Unit**: 0.01 rpm
+- **Unit**: deg/s
 
 #### 0x606C - Velocity Actual Value
 - **Type**: INT32
 - **Access**: Read Only
 - **Description**: Velocity actual value
-- **Unit**: 0.01 rpm
+- **Unit**: deg/s
 
 #### 0x607A - Target Position
 - **Type**: INT32
@@ -128,7 +128,7 @@ The HDrive17-ETC is an EtherCAT stepper motor controller implementing the CiA 40
 - **Type**: INT32
 - **Access**: Read/Write
 - **Description**: Target velocity for velocity control
-- **Unit**: 0.01 rpm
+- **Unit**: deg/s
 
 #### 0x6071 - Target Torque
 - **Type**: INT16
@@ -148,31 +148,44 @@ The HDrive17-ETC is an EtherCAT stepper motor controller implementing the CiA 40
 - **Type**: UINT32
 - **Access**: Read/Write
 - **Description**: Maximum profile velocity
-- **Unit**: 0.01 rpm
+- **Unit**: deg/s
 
 #### 0x6080 - Max Motor Speed
 - **Type**: UINT32
 - **Access**: Read/Write
 - **Description**: Maximum motor speed
-- **Unit**: 0.01 rpm
+- **Unit**: deg/s
 
 #### 0x6083 - Profile Acceleration
 - **Type**: UINT32
 - **Access**: Read/Write
-- **Description**: Profile acceleration
-- **Unit**: 0.01 rpm/s
+- **Description**: Profile acceleration for the path planner (profile position and profile velocity)
+- **Unit**: deg/s²
+- **Default**: 500000
+- **Maximum**: 2960000 deg/s². Measured on this axis at full torque from standstill (weaker direction; the other direction reached about 3.8×10⁶). The figure only holds for about 2 ms, until roughly 1000 rpm, where the DC-link voltage can no longer sustain the current. Firmware rejects a write above 10000000 (error 54). 0 is rejected in modes 1 and 3.
 
 #### 0x6084 - Profile Deceleration
 - **Type**: UINT32
 - **Access**: Read/Write
-- **Description**: Profile deceleration
-- **Unit**: 0.01 rpm/s
+- **Description**: Profile deceleration for the path planner
+- **Unit**: deg/s²
+- **Default**: 500000
+- **Maximum**: 2960000 deg/s², same measurement and firmware ceiling as 0x6083. 0 is rejected in modes 1 and 3.
+
+#### 0x60A4 - Profile Jerk
+- **Type**: UINT32
+- **Access**: Read/Write
+- **Description**: Profile jerk. Softens the acceleration edges. 0 selects the firmware fallback (bang-bang acceleration, internally 1×10⁹ deg/s³).
+- **Unit**: deg/s³
+- **Default**: 110000000
+- **Maximum**: 2000000000 deg/s³. The object is stored as a signed 32-bit value, so this is the highest number the drive accepts. The measured current slew (about 3870 A/s at full torque) corresponds to roughly 4.4×10⁹ deg/s³, which does not fit.
 
 #### 0x6072 - Max Torque
 - **Type**: UINT16
 - **Access**: Read/Write
 - **Description**: Maximum torque (motor / application limit)
 - **Unit**: CiA 402 often uses 0.1% of rated torque; HDrive web GUI uses **mNm** for this object.
+- **Default**: 600 mNm (HDrive17), 2000 mNm (HDrive23)
 
 #### 0x6073 - Max Current
 - **Type**: UINT16 (device-specific)
@@ -199,10 +212,11 @@ The HDrive17-ETC is an EtherCAT stepper motor controller implementing the CiA 40
 #### 0x60FE - Digital Inputs Polarity
 - **Type**: UINT8
 - **Access**: Read/Write
-- **Description**: Digital input polarity configuration
+- **Default**: 1
+- **Description**: Digital input polarity for IN 1 / IN 2 (0x6691, 0x6692, 0x60FD). Stored in EEPROM.
 - **Values**:
-  - 0: Normal polarity
-  - 1: Inverted polarity
+  - 1 (default): high-active, input = 1 when 24 V is applied (PNP / make contact to 24 V)
+  - 0: inverted, input = 1 when the input is at 0 V or open (NPN / break contact)
 
 ---
 
@@ -364,7 +378,56 @@ The HDrive17-ETC is an EtherCAT stepper motor controller implementing the CiA 40
   - 1: Recalculate all control parameters
   - 2: Save values to EEPROM
   - 3: Reset to default values
-  - 4: Save ripple calibration data
+  - 4: Position := 0 at the current angle (cogging LUT → EEPROM is 16)
+  - 100: Clear the drive error
+  - All other values are reserved for service by the manufacturer and need the password in `0x66F8` first. Without it the drive answers with SDO abort `0x08000021` and does nothing.
+- **Note**: `0x6637 = 2` writes the parameter record from the internal OD, not from the CoE values. An object written by SDO (e.g. `0x60FE`) reaches the OD only with `0x6637 = 1`. To persist an SDO write, write `1`, wait until `0x6637` reads `0` again, then write `2`. The drive reboots after `2`.
+
+#### 0x66F8 - Password
+- **Type**: STRING(8)
+- **Access**: Read/Write
+- **Description**: Opens the special commands of `0x6637`. Write the password as text; the object then reads `granted`. Before that, and after any other text, it reads `locked`. The access ends with the next restart of the drive.
+- **Web GUI / Python SDK**: send the password by themselves.
+
+#### Which objects are stored in EEPROM
+
+Saved with `0x6637 = 1`, then `2` (user parameter record, covered by `0x66F1`):
+
+| Objects | Content |
+|--|--|
+| `0x6072`, `0x607F`, `0x60FE`, `0x66F2` | max torque, max profile velocity, input polarity, factory max current |
+| `0x6620:01…03` | damping factors |
+| `0x6630…0x6636` | Km, R, L, inertia, damping, resonance, zero position offset |
+| `0x6640:01…03`, `0x6645:01…05` | bandwidths, filters |
+
+Also in the record, but computed by the drive (a direct SDO write is overwritten by the next `0x6637 = 1`): `0x6629` and `0x6073` (from `0x6072` / `0x6630`), `0x6660:01…06` (from the bandwidths). `0x6639` has its own record (`0x6637 = 37`). Every other writable object is RAM only and back at its default after a reboot (e.g. `0x6083`, `0x6084`, `0x6098`, `0x6099`, `0x607C`, `0x607D`, `0x6638`).
+
+Web GUI, **Fieldbus → CoE Dictionary**: each writable entry has a badge (**EEPROM**, **EEPROM calc**, **RAM**), the chip **EEPROM** filters to the stored objects, and **Save to EEPROM…** runs `1` then `2` (`POST /api/coe-store`). An EEPROM value written in the table stays marked **unsaved** until it is saved.
+
+#### 0x66F1 - Parameter Integrity
+- **Type**: RECORD (read-only)
+- **Access**: Read Only
+- **Description**: CRC-16/CCITT-FALSE fingerprint of persisted user parameters (`MotorConfig` EEPROM block: motor, control, commissioning). Encoder / torque-ripple LUTs are excluded (they have their own CRC).
+- **SubIndexes**:
+  - 0: Number of entries (3)
+  - 1: Live CRC (UINT16) — current OD / RAM parameter set
+  - 2: NVM CRC (UINT16) — last EEPROM image
+  - 3: Match (UINT8) — `1` if live equals NVM, else `0` (unsaved changes)
+- **Notes**: Record Live CRC after commissioning for CRA / configuration tracking. After any parameter change, Match stays `0` until `0x6637 = 2` (GUI: **Service → Maintenance → Save to EEPROM and restart**). Field colours: orange = local draft, green + amber bar = in RAM / not EEPROM. See [web-interface.md](web-interface.md).
+
+#### 0x66F2 - Factory Max Current
+- **Type**: UINT16
+- **Access**: Read/Write
+- **Unit**: mA
+- **Description**: Factory phase-current ceiling set at motor fabrication. Independent of `0x6072` / `0x6629`. Firmware clamps writes to 100…6000 mA on apply (`0x6637 = 1`; power stage 6 A for NEMA17 and NEMA23, current sense ±6.6 A). While the stored object-dictionary value is `≤ 0`, Shutdown cannot leave Switch on disabled and the drive sets error 33. The displayed value is then the substitute 4000 mA, which is not the stored ceiling. Frame presets (0x1018:02): NEMA17 4000 mA, NEMA23 6000 mA (with R 890 mΩ, L 4100 µH). Persist with `0x6637 = 2`.
+
+#### 0x6638 - Torque Ripple Compensation
+- **Type**: UINT8
+- **Access**: Read/Write
+- **Description**: Enables calibrated ripple LUTs as Iq feedforward (cogging 1024 + velocity 128 CW/CCW). Live (no 0x6637). Stored in EEPROM as on/off. Scale with DEBUG6 (cogging) and DEBUG7 (velocity) in ‰ via RxPDO 0x1605; 1000 = 1.0. DEBUG6 = 0 with this object on defaults to unity (PLC/SDO path). DEBUG7 = 0 leaves the velocity LUT off. Not stored.
+- **Values**:
+  - 0: Off (default)
+  - 1: On
 
 ---
 
@@ -518,10 +581,11 @@ ModesOfOperation0x6060 = 1;
 // Set target position (in tenths of degrees)
 TargetPosition0x607A = 3600;  // 360.0 degrees
 
-// Set profile parameters
-MaxProfileVelocity0x607F = 1000;      // 10.00 rpm
-ProfileAcceleration0x6083 = 500;      // 5.00 rpm/s
-ProfileDeceleration0x6084 = 500;       // 5.00 rpm/s
+// Set profile parameters (defaults). Max accel/decel 2960000 deg/s², max jerk 2000000000 deg/s³.
+MaxProfileVelocity0x607F = 3600;       // 3600 deg/s = 600 rpm
+ProfileAcceleration0x6083 = 500000;    // deg/s²
+ProfileDeceleration0x6084 = 500000;    // deg/s²
+ProfileJerk0x60A4 = 110000000;         // deg/s³
 
 // Enable operation
 Controlword0x6040 = 0x001F;  // Switch on, enable voltage, enable operation
@@ -533,8 +597,8 @@ Controlword0x6040 = 0x001F;  // Switch on, enable voltage, enable operation
 // Set operation mode to Profile Velocity
 ModesOfOperation0x6060 = 3;
 
-// Set target velocity (in hundredths of rpm)
-TargetVelocity0x60FF = 500;  // 5.00 rpm
+// Set target velocity (deg/s)
+TargetVelocity0x60FF = 360;  // 360 deg/s = 60 rpm
 
 // Enable operation
 Controlword0x6040 = 0x001F;
@@ -575,7 +639,7 @@ TriggerNewParameterCalculation0x6637 = 1;
 
 ```cpp
 // Configure digital input polarity
-DigitalInputsPolarity0x60FE = 0;  // Normal polarity
+DigitalInputsPolarity0x60FE = 1;  // Default: 24 V on input = 1
 
 // Set up position latches
 LatchPosition10x6667 = 1800;      // 180.0 degrees
@@ -621,7 +685,7 @@ if (ErrorCode0x603F != 0) {
 
 ### Resolution
 - **Position**: 0.1° (tenths of degrees)
-- **Velocity**: 0.01 rpm (hundredths of rpm)
+- **Velocity**: deg/s
 - **Torque**: 0.1% of rated torque
 - **Current**: 1 mA
 

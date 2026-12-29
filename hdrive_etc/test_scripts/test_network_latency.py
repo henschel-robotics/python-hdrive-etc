@@ -23,7 +23,7 @@ from hdrive_etc import HDriveETC, Mode
 class NetworkLatencyTest:
     """Measure EtherCAT SDO round-trip latency."""
 
-    NUM_SAMPLES = 200
+    NUM_SAMPLES = 5000
     SDO_INDEX = 0x6041      # statusword — always readable
     SDO_SUBINDEX = 0x00
 

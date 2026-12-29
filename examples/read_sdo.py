@@ -9,18 +9,11 @@ Usage:
 """
 
 from hdrive_etc import HDriveETC
-import time
 
 
 def main():
     with HDriveETC(adapter="eth0", slave_index=0) as motor:
     # with HDriveETC(slave_index=0, pdo_config_path="ethercat_config.json") as motor:
-
-        # Wait until motor is ready
-        for _ in range(50):
-            if motor.get_state_name() == "operation_enabled":
-                break
-            time.sleep(0.1)
 
         # Read error code
         error_code = motor.get_error_code()

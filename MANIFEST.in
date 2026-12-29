@@ -1,0 +1,7 @@
+include README.md LICENSE pyproject.toml
+prune tests
+prune docs
+prune examples
+prune .github
+exclude requirements.txt pytest.ini
+global-exclude __pycache__ *.py[cod]

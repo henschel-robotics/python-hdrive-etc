@@ -26,6 +26,8 @@ def main():
 
         # Wait for the CiA 402 state machine to reach "operation_enabled"
         print("Waiting for motor to become ready...")
+        motor.set_mode(Mode.TORQUE)
+        motor.enable()
         for _ in range(50):
             state = motor.get_state_name()
             if state == "operation_enabled":
@@ -39,7 +41,6 @@ def main():
         print("Motor is ready!\n")
 
         # Apply a small torque
-        motor.set_mode(Mode.TORQUE)
         motor.set_torque(200)  # 200 mNm
 
         # Print live telemetry for 5 seconds

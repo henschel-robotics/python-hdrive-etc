@@ -62,6 +62,13 @@ class StepResponseTest:
         self.actual_positions = []
         self.position_errors = []
         self.velocities = []
+        self.kind = "position"
+        self.id_ref_mA = []
+        self.id_mA = []
+        self.iq_mA = []
+        self.target_velocities = []
+        self.actual_velocities = []
+        self.sample_rate_hz = None
         
     def setup(self) -> bool:
         """Initialize motor connection (if not using external motor)"""
@@ -81,9 +88,11 @@ class StepResponseTest:
             self.motor.connect()
             time.sleep(0.5)
             
-            # Set to position mode
-            print("  Setting motor to POSITION mode")
+            # Hold actual position, then enable CSP (avoid a move to 0x607A = 0)
+            print("  Setting motor to POSITION mode (hold current position)")
+            self.motor.hold_current_position()
             self.motor.set_mode(Mode.POSITION)
+            self.motor.enable()
             bw_current  = int(os.environ.get("BW_CURRENT", 800))
             bw_speed    = int(os.environ.get("BW_SPEED", 0))
             bw_position = int(os.environ.get("BW_POSITION", 20))
@@ -92,11 +101,10 @@ class StepResponseTest:
             self.motor.set_damping(int(os.environ.get("MOTOR_DAMPING", 200)))
             self.motor.set_rotor_inertia(int(os.environ.get("ROTOR_INERTIA", 200)))
             self.motor.trigger_parameter_calculation()
+            self.motor.hold_current_position()
 
             time.sleep(0.5)
-            
-            # Get initial position
-            initial_pos = self.motor.get_position()
+            initial_pos = self.motor.hold_current_position()
             print(f"  Initial position: {initial_pos} deg")
             print(f"  Step size: {self.STEP_SIZE} deg")
             
@@ -131,39 +139,45 @@ class StepResponseTest:
         self.actual_positions = []
         self.position_errors = []
         
-        # Get initial position
-        initial_pos = self.motor.get_position()
-        target_pos = initial_pos + self.STEP_SIZE
-        
+        # Step relative to the shaft angle now — never an absolute 0 / leftover 0x607A.
+        initial_pos = self.motor.hold_current_position()
+        target_pos = initial_pos + float(self.STEP_SIZE)
+
         print(f"  Initial: {initial_pos}")
         print(f"  Target:  {target_pos}")
         print(f"  Step:    {self.STEP_SIZE}")
         print()
-        
-        # Send step command
-        print("  Sending step command...")
-        self.motor.set_position(target_pos)
-        
-        # Start capturing
+
+        self._wait_operation_enabled()
+        initial_pos = self.motor.hold_current_position()
+        target_pos = initial_pos + float(self.STEP_SIZE)
+
         start_time = time.time()
         sample_count = 0
-        
+        step_sent = False
+        # Short pre-trigger so the plot shows the step from rest, not a travel-in.
+        pre_trigger_s = min(0.05, max(self.CAPTURE_DURATION * 0.1, 0.01))
+
         print("  Progress: ", end="", flush=True)
         last_progress = -1
-        
+
         while (time.time() - start_time) < self.CAPTURE_DURATION:
             if getattr(self, 'abort_event', None) and self.abort_event.is_set():
                 print("\n  [ABORT] Test aborted by user")
                 return
-            
+
             elapsed = time.time() - start_time
-            
+
+            if not step_sent and elapsed >= pre_trigger_s:
+                self.motor.set_position(target_pos)
+                step_sent = True
+
+            commanded = target_pos if step_sent else initial_pos
             actual_pos = self.motor.get_position()
             error = target_pos - actual_pos
-            
-            # Store data
+
             self.timestamps.append(elapsed)
-            self.target_positions.append(target_pos)
+            self.target_positions.append(commanded)
             self.actual_positions.append(actual_pos)
             self.position_errors.append(error)
             self.velocities.append(self.motor.get_velocity())
@@ -182,84 +196,204 @@ class StepResponseTest:
         print("100% [OK]")
         print(f"  Captured {sample_count} samples")
         print(f"  Sample rate: {sample_count / self.CAPTURE_DURATION:.1f} Hz")
+
+    def capture_velocity_step(self):
+        """CSV velocity step, sampled over EtherCAT (speed loop is slow enough)."""
+        self.kind = "velocity"
+        self.timestamps = []
+        self.target_velocities = []
+        self.actual_velocities = []
+        self.velocities = []
+
+        step = float(self.STEP_SIZE)
+        self.motor.set_velocity(0)
+        self.motor.set_mode(Mode.VELOCITY)
+        self.motor.clear_controlword()
+        self._wait_operation_enabled()
+        time.sleep(0.05)
+
+        pre_trigger_s = min(0.05, max(self.CAPTURE_DURATION * 0.1, 0.01))
+        start_time = time.time()
+        step_sent = False
+        sample_count = 0
+
+        while (time.time() - start_time) < self.CAPTURE_DURATION:
+            if getattr(self, "abort_event", None) and self.abort_event.is_set():
+                return
+            elapsed = time.time() - start_time
+            if not step_sent and elapsed >= pre_trigger_s:
+                self.motor.set_velocity(int(round(step)))
+                step_sent = True
+            rpm = float(self.motor.get_velocity() or 0)
+            actual_degs = rpm * 6.0
+            commanded = step if step_sent else 0.0
+            self.timestamps.append(elapsed)
+            self.target_velocities.append(commanded)
+            self.actual_velocities.append(actual_degs)
+            self.velocities.append(actual_degs)
+            sample_count += 1
+            time.sleep(self.SAMPLE_INTERVAL)
+
+        print(f"  Captured {sample_count} velocity samples")
+
+    def capture_current_step(self):
+        """Id step captured in firmware at PWM rate, dumped via debug PDO mode 5."""
+        from hdrive_etc.protocol import WEBUI_DEBUG_OUTPUTS
+
+        self.kind = "current"
+        self.timestamps = []
+        self.id_ref_mA = []
+        self.id_mA = []
+        self.iq_mA = []
+
+        step_mA = int(round(float(self.STEP_SIZE)))
+        self.motor.set_torque(step_mA)
+        time.sleep(0.05)
+        self.motor.set_mode(Mode.CURRENT_STEP)
+        self.motor.clear_controlword()
+        # Enable + pretrigger (128/25 kHz) + 1024 samples ≈ 45 ms, plus CiA ramp.
+        time.sleep(0.20)
+
+        prev = list(getattr(self.motor, "_target_debug_outputs", None) or WEBUI_DEBUG_OUTPUTS)
+        got = {}
+        n = 1024
+        fs = 25000.0
+        try:
+            dump = [5, 0, 0, 0, 0, 0, 0, 0]
+            if len(prev) == 8:
+                dump[6], dump[7] = prev[6], prev[7]
+            self.motor.set_debug_outputs(dump)
+            deadline = time.time() + 2.5
+            while time.time() < deadline and len(got) < n:
+                if getattr(self, "abort_event", None) and self.abort_event.is_set():
+                    return
+                dbg = self.motor.get_debug_values()
+                if not dbg or len(dbg) < 16:
+                    time.sleep(0.001)
+                    continue
+                try:
+                    base = int(round(float(dbg[0])))
+                    n = max(1, int(round(float(dbg[1]))))
+                    fs = float(dbg[2]) or fs
+                except (TypeError, ValueError):
+                    time.sleep(0.001)
+                    continue
+                for k in range(4):
+                    i = base + k
+                    if 0 <= i < n and i not in got:
+                        got[i] = (
+                            float(dbg[4 + 3 * k]),
+                            float(dbg[5 + 3 * k]),
+                            float(dbg[6 + 3 * k]),
+                        )
+                time.sleep(0.001)
+        finally:
+            self.motor.set_debug_outputs(prev)
+
+        if not got:
+            return
+
+        dt = 1.0 / fs if fs > 0 else 40e-6
+        for i in range(n):
+            if i not in got:
+                continue
+            iref, i_d, i_q = got[i]
+            self.timestamps.append(i * dt)
+            self.id_ref_mA.append(iref)
+            self.id_mA.append(i_d)
+            self.iq_mA.append(i_q)
+        self.sample_rate_hz = fs
+        print(f"  Captured {len(self.timestamps)} current samples at {fs:.0f} Hz")
+
+    def _wait_operation_enabled(self, timeout_s=1.0):
+        """Wait until CiA 402 Operation enabled so the PDO step is not ignored."""
+        if not self.motor or not hasattr(self.motor, "get_state_name"):
+            return
+        deadline = time.time() + timeout_s
+        while time.time() < deadline:
+            if self.motor.get_state_name() == "operation_enabled":
+                return
+            if hasattr(self.motor, "hold_current_position"):
+                try:
+                    self.motor.hold_current_position()
+                except Exception:
+                    pass
+            time.sleep(0.002)
+
+    def analyze_generic(self, actual, target_end, unit_threshold):
+        """Rise / settle / overshoot for a scalar step. *actual* and time share length."""
+        if actual is None or len(actual) < 10:
+            return None
+        actual_array = np.array(actual, dtype=float)
+        time_array = np.array(self.timestamps, dtype=float)
+        initial = float(actual_array[0])
+        target = float(target_end)
+        step_size = target - initial
+        error_array = target - actual_array
+
+        pos_10 = initial + 0.1 * step_size
+        pos_90 = initial + 0.9 * step_size
+        if step_size >= 0:
+            idx_10 = np.where(actual_array >= pos_10)[0]
+            idx_90 = np.where(actual_array >= pos_90)[0]
+            moved = np.where(actual_array >= initial + max(0.02 * abs(step_size), 1e-9))[0]
+        else:
+            idx_10 = np.where(actual_array <= pos_10)[0]
+            idx_90 = np.where(actual_array <= pos_90)[0]
+            moved = np.where(actual_array <= initial - max(0.02 * abs(step_size), 1e-9))[0]
+        rise_time = None
+        if len(idx_10) > 0 and len(idx_90) > 0:
+            rise_time = float(time_array[idx_90[0]] - time_array[idx_10[0]])
+
+        # Dead time before the shaft moves (CiA enable / PDO) must not enter settling.
+        t0 = float(time_array[moved[0]]) if len(moved) else float(time_array[0])
+
+        thresh = max(abs(unit_threshold), 0.02 * abs(step_size) if step_size != 0 else unit_threshold)
+        settled_mask = np.abs(error_array) <= thresh
+        settling_time = None
+        dt = float(np.median(np.diff(time_array))) if len(time_array) > 2 else 0.001
+        hold = max(3, int(round(0.008 / max(dt, 1e-6))))
+        i0 = int(moved[0]) if len(moved) else 0
+        if np.any(settled_mask):
+            for i in range(i0, len(settled_mask) - hold):
+                if np.all(settled_mask[i:i + hold]):
+                    settling_time = float(time_array[i] - t0)
+                    break
+
+        if step_size >= 0:
+            overshoot = float(np.max(actual_array) - target)
+        else:
+            overshoot = float(target - np.min(actual_array))
+        overshoot_percent = (overshoot / abs(step_size) * 100) if step_size != 0 else 0.0
+
+        return {
+            "initial": initial,
+            "target": target,
+            "final": float(actual_array[-1]),
+            "step_size": step_size,
+            "rise_time": rise_time,
+            "settling_time": settling_time,
+            "overshoot": overshoot,
+            "overshoot_percent": overshoot_percent,
+            "steady_state_error": abs(float(error_array[-1])),
+            "rms_error": float(np.sqrt(np.mean(error_array ** 2))),
+            "sample_rate_hz": self.sample_rate_hz,
+        }
     
     def analyze_step_response(self):
         """Analyze step response characteristics"""
         print("\n" + "-"*60)
         print("Step Response Analysis")
         print("-"*60)
-        
+
         if not self.actual_positions or len(self.actual_positions) < 10:
             print("  [ERROR] Insufficient data")
             return None
-        
-        target = self.target_positions[0]
-        initial = self.actual_positions[0]
-        actual_array = np.array(self.actual_positions)
-        error_array = np.array(self.position_errors)
-        time_array = np.array(self.timestamps)
-        
-        # Calculate step size
-        step_size = target - initial
-        
-        # Rise time (10% to 90% of step)
-        pos_10 = initial + 0.1 * step_size
-        pos_90 = initial + 0.9 * step_size
-        
-        idx_10 = np.where(actual_array >= pos_10)[0]
-        idx_90 = np.where(actual_array >= pos_90)[0]
-        
-        if len(idx_10) > 0 and len(idx_90) > 0:
-            rise_time = time_array[idx_90[0]] - time_array[idx_10[0]]
-        else:
-            rise_time = None
-        
-        # Settling time (within threshold)
-        settled_mask = np.abs(error_array) <= self.SETTLING_THRESHOLD
-        if np.any(settled_mask):
-            # Find first index where it stays settled
-            for i in range(len(settled_mask) - 10):
-                if np.all(settled_mask[i:i+10]):  # Settled for at least 10 samples
-                    settling_time = time_array[i]
-                    break
-            else:
-                settling_time = None
-        else:
-            settling_time = None
-        
-        # Overshoot
-        if step_size > 0:
-            max_pos = np.max(actual_array)
-            overshoot = max_pos - target
-            overshoot_percent = (overshoot / step_size * 100) if step_size != 0 else 0
-        else:
-            min_pos = np.min(actual_array)
-            overshoot = target - min_pos
-            overshoot_percent = (overshoot / abs(step_size) * 100) if step_size != 0 else 0
-        
-        # Final position and error
-        final_pos = actual_array[-1]
-        final_error = error_array[-1]
-        steady_state_error = abs(final_error)
-        
-        # RMS error
-        rms_error = np.sqrt(np.mean(error_array**2))
-        
-        metrics = {
-            'initial': initial,
-            'target': target,
-            'final': final_pos,
-            'step_size': step_size,
-            'rise_time': rise_time,
-            'settling_time': settling_time,
-            'overshoot': overshoot,
-            'overshoot_percent': overshoot_percent,
-            'steady_state_error': steady_state_error,
-            'rms_error': rms_error
-        }
-        
-        return metrics
-    
+
+        target = self.target_positions[-1]
+        step = abs(float(target) - float(self.actual_positions[0]))
+        return self.analyze_generic(self.actual_positions, target, max(0.5, 0.02 * step))
+
     def print_metrics(self, metrics: dict):
         """Print step response metrics"""
         if not metrics:

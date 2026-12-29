@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<svg
+   width="149mm"
+   height="44mm"
+   viewBox="0 0 149 44"
+   version="1.1"
+   id="svg1"
+   xml:space="preserve"
+   xmlns="http://www.w3.org/2000/svg">
+  <g id="layer1">
+    <text
+       xml:space="preserve"
+       style="font-size:2.82223px;line-height:0;font-family:Arial;text-align:center;letter-spacing:0.264583px;text-anchor:middle;fill:#152033;stroke:none"
+       x="73.37764"
+       y="24.204527"
+       id="text-henschel"><tspan
+         style="font-weight:bold;font-size:22.5778px;font-family:Arial;fill:#152033"
+         x="73.509926"
+         y="24.204527">HENSCHEL</tspan></text>
+    <text
+       xml:space="preserve"
+       style="font-style:normal;font-weight:normal;font-size:9.87778px;line-height:0;font-family:Arial;text-align:center;letter-spacing:0.264583px;text-anchor:middle;fill:#3d4a5c;stroke:none"
+       x="109.89158"
+       y="34.841976"
+       id="text-robotics"><tspan
+         x="110.02387"
+         y="34.841976">ROBOTICS</tspan></text>
+    <rect
+       style="fill:#00b807;fill-opacity:1;stroke:none"
+       id="brand-bar"
+       width="69.600212"
+       height="3.2529984"
+       x="12.146914"
+       y="27.847546" />
+  </g>
+</svg>

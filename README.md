@@ -2,6 +2,8 @@
 
 Control [Henschel Robotics](https://henschel-robotics.ch) **HDrive** servo motors over **EtherCAT** from Python. No PLC required.
 
+Works with both drive generations: **HDrive17/23-ETC2** (STM32) and **HDrive17/23-ETC** (Infineon). The generation is detected by itself.
+
 ![HDrive Web GUI](https://raw.githubusercontent.com/henschel-robotics/python-hdrive-etc/main/docs/images/01-home-dashboard.png)
 
 ## Web Interface
@@ -10,10 +12,11 @@ The SDK includes a full-featured **browser-based GUI** for motor control, monito
 
 ```bash
 pip install hdrive-etc
-sudo hdrive-web
+sudo "$(command -v hdrive-web)"     # Linux / Raspberry Pi
+hdrive-web                          # Windows with Npcap
 ```
 
-Then open **http://localhost:8081** in your browser.
+Then open **http://localhost:8081** in your browser. Raw EtherCAT frames need root rights on Linux.
 
 ![HDrive Web GUI — Dashboard](https://raw.githubusercontent.com/henschel-robotics/python-hdrive-etc/main/docs/images/01-home-dashboard.png)
 
@@ -25,7 +28,24 @@ The web GUI provides:
 - **SDO browser** — read and write any drive object
 - **Bus discovery** — scan the EtherCAT bus and configure PDO mapping
 - **Built-in tests** — step response, Bode plot (frequency response), inertia identification, and network latency
-- **Calibration** — trigger encoder calibration from the browser
+- **Calibration** — start the calibrations of the drive from the browser
+- **Firmware update** — File-over-EtherCAT (FoE) from **Service → Maintenance**
+
+### Which drive has which page
+
+| Page | HDrive17/23-ETC2 | HDrive17/23-ETC (Infineon) |
+|---|---|---|
+| Dashboard, Torque, Speed, Position, Sequencer | yes | yes |
+| Homing to a limit switch | yes | yes, firmware 2.2.0 or newer |
+| Homing to a hard stop | yes | – |
+| Motor, Control Loop | yes | yes, without feedforward and notch filters |
+| Calibration | R/L, encoder, torque ripple, autotuning | one run (−99) for everything |
+| Step Response, Bode Plot, Inertia | yes | yes, without the current loop |
+| EtherCAT Config, CoE Dictionary, Network Test | yes | yes, with its own object list |
+| Maintenance, firmware update, configuration backup | yes | yes, without the check of the stored values |
+| ISR Timing | yes | – |
+
+What a drive does not have is hidden in the menu and refused by the server. Infineon drives should have firmware **2.2.1** or newer: older versions use another unit for some speeds, and before 2.2.0 there is no homing.
 
 | Control | Step Response | EtherCAT Config |
 |---|---|---|
@@ -34,14 +54,13 @@ The web GUI provides:
 > **Full guide with all screenshots:** [`docs/web-interface.md`](docs/web-interface.md)
 
 ```
-sudo hdrive-web --adapter "\Device\NPF_{...}" --slave 0 --port 8081
-sudo hdrive-web --list-adapters
+hdrive-web --adapter "\Device\NPF_{...}" --slave 0 --port 8081
+hdrive-web --list-adapters
 ```
 
-> **Raspberry Pi / Linux:** The web GUI saves its configuration (adapter, slave, PDO mapping) to `ethercat_config.json`. When installed via pip, the default file is inside the package directory. Copy it to your working directory for easy editing:
+> The web GUI saves its configuration (adapter, slave, PDO mapping) to `~/.hdrive-etc/ethercat_config.json` (with `sudo`: `/root/.hdrive-etc/`). The path is shown at the start. To keep the file next to your script:
 >
 > ```bash
-> cp $(python3 -c "import hdrive_etc, os; print(os.path.join(os.path.dirname(hdrive_etc.__file__), '..', 'ethercat_config.json'))") .
 > hdrive-web --pdo-config ./ethercat_config.json
 > ```
 
@@ -49,7 +68,7 @@ sudo hdrive-web --list-adapters
 
 - **Simple API** — `motor.set_torque(200)` and you're done
 - **Web interface** — built-in browser GUI for control, tuning, and testing
-- **Real-time EtherCAT** — 5 ms processdata cycle via PySOEM
+- **Real-time EtherCAT** — cyclic process data via PySOEM, cycle time selectable
 - **CiA 402 state machine** — automatic enable/disable transitions
 - **Thread-safe** — send commands from any thread
 - **Context manager** — automatic connect/disconnect with `with` statement
@@ -80,13 +99,13 @@ pip install -e ".[dev]"
 
 ### 1. Configure the bus (one-time setup)
 
-Start the web interface and use it to select your adapter, scan the bus, configure PDO assignments, and save:
+Start the web interface with a configuration file next to your script:
 
 ```bash
-sudo hdrive-web          # Linux / Raspberry Pi
+sudo "$(command -v hdrive-web)" --pdo-config ./ethercat_config.json
 ```
 
-Open **http://localhost:8081**, go to the **EtherCAT Config** tab, click **Scan Bus**, then **Save PDO Config**. This writes `ethercat_config.json` with your adapter and PDO mapping.
+Open **http://localhost:8081**, go to **Fieldbus → EtherCAT Config**, select the adapter, click **Scan Bus**, then **Connect**. This writes `ethercat_config.json` with your adapter and the process data of the drives. Close the web interface before you start your script: only one program can use the bus.
 
 ### 2. Use the motor in your script
 
@@ -96,11 +115,11 @@ import time
 
 # slave_index = position of the HDrive on the bus (check "Scan Bus" in the web GUI)
 with HDriveETC(slave_index=0, pdo_config_path="ethercat_config.json") as motor:
-    motor.set_mode(Mode.TORQUE)
-    motor.set_torque(200)  # 200 mNm
+    motor.set_mode(Mode.TORQUE)  # the first mode also switches the motor on
+    motor.set_torque(200)  # 200 mNm, the shaft accelerates without load
 
     time.sleep(1)
-    print(f"Position: {motor.get_position()}")
+    print(f"Position: {motor.get_position():.1f} deg")
     print(f"Velocity: {motor.get_velocity():.1f} RPM")
 
     motor.stop()
@@ -139,24 +158,30 @@ motor.set_torque(200)   # 200 mNm
 ### Velocity Control
 
 ```python
-# Set velocity
+# Set velocity in deg/s (360 = 60 RPM)
 motor.set_mode(Mode.VELOCITY)
-motor.set_velocity(300)
+motor.set_velocity(360)
 ```
 
 ### Position Control
 
 ```python
-# Set target position in encoder increments
+# Set target position in degrees. Without a path planner the motor goes there at full speed:
 motor.set_mode(Mode.POSITION)
-motor.set_position(10000)
+motor.set_position(90)
+
+# With the path planner of the drive (speed in deg/s):
+motor.set_velocity(720)
+motor.set_mode(Mode.PROFILE_POSITION)
+motor.set_position(360)
 ```
 
 ### Stop
 
 ```python
-# Stop the motor (sets mode to 0)
+# Stop the motor (sets mode to 0 and switches it off)
 motor.stop()
+motor.set_mode(Mode.TORQUE)   # switches it on again
 ```
 
 ### Read / Write SDO Objects
@@ -180,9 +205,9 @@ print(f"Velocity: {status['velocity']}")
 print(f"Torque:   {status['torque']}")
 
 # Individual readings
-pos = motor.get_position()        # encoder increments
+pos = motor.get_position()        # degrees
 vel = motor.get_velocity()        # RPM
-torque = motor.get_torque()       # actual torque
+torque = motor.get_torque()       # mNm
 state = motor.get_state_name()    # CiA 402 state name
 
 # Communication health
@@ -207,6 +232,26 @@ motor.clear_error()
 motor.reset_motor_error()
 ```
 
+### Firmware update (FoE)
+
+In the browser: connect the drive, open **Service → Maintenance → Firmware Update**, drop the `.efw`
+file and click **Update firmware**. The motor settings in the EEPROM are kept, and the drive restarts.
+A file for the other drive generation is refused.
+
+The same from Python:
+
+```python
+from hdrive_etc import HDriveETC
+
+with open("firmware.efw", "rb") as f:
+    image = f.read()
+
+HDriveETC.update_firmware_foe(adapter=r"\Device\NPF_{...}", data=image,
+                              filename="firmware.efw", slave_index=0)
+```
+
+The Python call does not check the generation: use only files made for your drive.
+
 CiA 402 controlword constants (same names as firmware) are exported as
 ``CIA402_CW_FAULT_RESET``, ``CIA402_CW_SHUTDOWN``, ``CIA402_CW_SWITCH_ON``,
 ``CIA402_CW_ENABLE_OPERATION``.
@@ -229,7 +274,8 @@ motor.configure_control_parameters(
 | Constant              | Value | Description                          |
 | --------------------- | ----- | ------------------------------------ |
 | `Mode.TORQUE`         | 4     | Cyclic synchronous torque (CST)      |
-| `Mode.VELOCITY`       | -3    | Cyclic synchronous velocity / stepper|
+| `Mode.VELOCITY`       | 2     | Cyclic synchronous velocity (CSV)    |
+| `Mode.STEPPER`        | -3    | Stepper mode, open loop              |
 | `Mode.POSITION`       | 8     | Cyclic synchronous position (CSP)    |
 | `Mode.PROFILE_POSITION` | 1  | Profile position mode                |
 | `Mode.PROFILE_VELOCITY` | 3  | Profile velocity mode                |
@@ -238,7 +284,7 @@ motor.configure_control_parameters(
 
 ## CiA 402 States
 
-The motor automatically transitions through these states on connect:
+After the connect the motor stays off. The first `set_mode()` (or the first one after `stop()`) leads it through these states. After a fault or a lost connection call `motor.enable()`:
 
 | State                  | Description                     |
 | ---------------------- | ------------------------------- |
@@ -261,7 +307,7 @@ See the [`examples/`](examples/) folder:
 
 ## Requirements
 
-- Python 3.8+
+- Python 3.10+
 - [PySOEM](https://github.com/bnjmnp/pysoem) >= 1.1.0
 - [Npcap](https://npcap.com/) or WinPcap (Windows only)
   - **Important:** During Npcap installation, check **"Install Npcap in WinPcap API-compatible Mode"**

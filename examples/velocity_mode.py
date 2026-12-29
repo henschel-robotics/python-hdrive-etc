@@ -17,15 +17,15 @@ def main():
     # with HDriveETC(slave_index=0, pdo_config_path="ethercat_config.json") as motor:
 
         # Wait until motor is ready
+        motor.set_mode(Mode.VELOCITY)
+        motor.enable()
         for _ in range(50):
             if motor.get_state_name() == "operation_enabled":
                 break
             time.sleep(0.1)
 
-        motor.set_mode(Mode.VELOCITY)
-
         # Forward
-        print("Spinning forward at velocity 300...")
+        print("Spinning forward at 300 deg/s...")
         motor.set_velocity(300)
         for _ in range(30):
             print(
@@ -35,7 +35,7 @@ def main():
             time.sleep(0.1)
 
         # Reverse
-        print("\nReversing to -300...")
+        print("\nReversing to -300 deg/s...")
         motor.set_velocity(-300)
         for _ in range(30):
             print(

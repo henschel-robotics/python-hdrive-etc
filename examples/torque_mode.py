@@ -17,13 +17,12 @@ def main():
     # with HDriveETC(slave_index=0, pdo_config_path="ethercat_config.json") as motor:
 
         # Wait until motor is ready
+        motor.set_mode(Mode.TORQUE)
+        motor.enable()
         for _ in range(50):
             if motor.get_state_name() == "operation_enabled":
                 break
             time.sleep(0.1)
-
-        # Switch to torque mode
-        motor.set_mode(Mode.TORQUE)
 
         # Ramp torque up
         print("Ramping torque from 0 to 500 mNm...")

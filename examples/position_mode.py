@@ -2,8 +2,8 @@
 Position Control Example
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
-Move the motor to several target positions using cyclic synchronous
-position mode (CSP).
+Move the motor to several target positions (degrees) with the path planner
+of the drive (profile position mode).
 
 Usage:
     python position_mode.py
@@ -18,26 +18,27 @@ def main():
     # with HDriveETC(slave_index=0, pdo_config_path="ethercat_config.json") as motor:
 
         # Wait until motor is ready
+        motor.set_velocity(720)  # deg/s
+        motor.set_mode(Mode.PROFILE_POSITION)
+        motor.enable()
         for _ in range(50):
             if motor.get_state_name() == "operation_enabled":
                 break
             time.sleep(0.1)
 
-        motor.set_mode(Mode.POSITION)
-
         # Move to a sequence of positions
-        targets = [10000, 50000, 0, -25000, 0]
+        targets = [90, 360, 0, -180, 0]
 
         for target in targets:
-            print(f"Moving to position {target}...")
+            print(f"Moving to {target} deg...")
             motor.set_position(target)
 
             # Wait until close to target (simple polling)
             for _ in range(100):
-                pos = int(motor.get_position())
+                pos = motor.get_position()
                 error = abs(target - pos)
-                print(f"  Target: {target:8d}  Actual: {pos:8d}  Error: {error:6d}")
-                if error < 100:
+                print(f"  Target: {target:8.1f}  Actual: {pos:8.1f}  Error: {error:6.1f}")
+                if error < 0.5:
                     print("  Reached target!")
                     break
                 time.sleep(0.05)
